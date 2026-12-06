@@ -24,6 +24,14 @@ jobs:
         run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
       - name: Test, compile Kotlin and Compose, and lint
         run: gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug --no-daemon
+      - name: Upload test APK for manual branch builds
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Orbi-debug-${{ github.run_number }}
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
       - name: Build and verify signed APK
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         shell: bash

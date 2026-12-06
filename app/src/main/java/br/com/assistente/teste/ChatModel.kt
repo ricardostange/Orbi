@@ -20,6 +20,7 @@ import br.com.assistente.teste.integrations.spotify.SpotifyClient
 import br.com.assistente.teste.integrations.spotify.SpotifyIntegration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +31,7 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 data class ChatMessage(val role: String, val text: String)
+data class NextPrompt(val text: String, val scheduled: Boolean)
 
 class ChatModel(app: Application) : AndroidViewModel(app) {
     val messages = mutableStateListOf<ChatMessage>()
@@ -56,6 +58,13 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     private val client = OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS).callTimeout(150, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false).followRedirects(false).build()
+    @Volatile private var cancelModelRequest = false
+    private val chatHttp = client.newBuilder().dispatcher(okhttp3.Dispatcher())
+        .addInterceptor { chain ->
+            // An HTTP call registered just after cancelAll() must not reach the provider.
+            if (cancelModelRequest) throw java.io.IOException("Pedido interrompido.")
+            chain.proceed(chain.request())
+        }.build()
     private val spotifyHttp = client.newBuilder().readTimeout(25, TimeUnit.SECONDS).callTimeout(40, TimeUnit.SECONDS).build()
     private val spotifyAuth = SpotifyAuth(app, spotifyHttp)
     private val spotify = SpotifyIntegration({ spotifyAuth.connected }, SpotifyClient(spotifyHttp, spotifyAuth) { event -> viewModelScope.launch { appendDiagnostic(event) } })
@@ -86,24 +95,41 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         selectedTools = selected.toSet()
         toolPreferences.edit().putStringSet("selected", selected).apply()
     }
-    private var restarting = false
+    private var restarting by mutableStateOf(false)
+    var activity by mutableStateOf<AgentActivity?>(null); private set
+    var stopping by mutableStateOf(false); private set
+    var nextPrompt by mutableStateOf<NextPrompt?>(null); private set
+    val canSendText get() = !restarting && (!busy || activity != null && !stopping && nextPrompt == null)
+
+    fun takeNextPrompt(): String? = nextPrompt?.text.also { nextPrompt = null }
+
+    fun stopChat() {
+        if (activity == null || stopping) return
+        stopping = true
+        cancelModelRequest = true
+        activeTask?.cancel()
+        chatHttp.dispatcher.cancelAll()
+    }
+
     fun newConversation(ready: () -> Unit = {}) {
         if (restarting) return
         restarting = true
         viewModelScope.launch {
             try {
+                stopChat()
                 activeTask?.cancel()
                 client.dispatcher.cancelAll()
                 activeTask?.join()
                 resetConversation()
-                ready()
             } finally { restarting = false }
+            ready()
         }
     }
     private fun resetConversation() {
         chat.clearHistory()
         conversationTools = selectedTools?.toSet()
         messages.clear()
+        nextPrompt = null
         question = ""
         answer = "Toque em Falar para conversar com o Orbi."
         diagnostics = ""
@@ -133,7 +159,7 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     val agentSettings = AgentSettings(app)
     var llmConfig by mutableStateOf(agentSettings.load()); private set
     private var chat = createChat()
-    private fun createChat() = ChatClient(OpenAiCompatibleClient(client, llmConfig), integrations, agentSettings.prompts())
+    private fun createChat() = ChatClient(OpenAiCompatibleClient(chatHttp, llmConfig), integrations, agentSettings.prompts())
     fun configureLlm(config: LlmConfig) {
         check(!busy) { "Aguarde o pedido atual terminar." }
         agentSettings.save(config)
@@ -162,51 +188,77 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         spotifyConnected = state.first
         spotifyClientId = state.second
     }
-    fun send(text: String) {
-        if (busy || restarting || text.isBlank()) return
+    fun send(text: String): Boolean {
+        if (!canSendText || text.isBlank()) return false
+        if (busy) {
+            nextPrompt = NextPrompt(text, scheduled = true)
+            return true
+        }
         if (messages.isEmpty()) conversationTools = selectedTools?.toSet()
-        question = text
-        messages.add(ChatMessage("user", text))
-        messages.add(ChatMessage("assistant", ""))
-        updateAnswer("Consultando ${llmConfig.provider}…")
-        diagnostics = ""
+        cancelModelRequest = false
+        activity = AgentActivity.Model(1)
         task {
-            val result = withContext(Dispatchers.IO) {
-                val requestContext = kotlinx.coroutines.currentCoroutineContext()
-                val key = keys.read()
-                val secrets = listOfNotNull(key)
-                val id = commandLogs.begin(text, secrets)
-                commandLogs.event(id, "Modelo", "${llmConfig.provider} · ${llmConfig.model}", secrets)
-                try {
-                    val reply = chat.reply(key ?: error("Configure sua chave em Configurações → API."), text,
-                        onProgress = { event ->
-                            requestContext.ensureActive()
-                            commandLogs.event(id, "Diagnóstico", event, secrets)
-                            runBlocking(requestContext + Dispatchers.Main.immediate) { appendDiagnostic(event) }
-                        }, onTrace = { title, detail -> requestContext.ensureActive(); commandLogs.event(id, title, detail, secrets) },
-                        onUsage = { tokens -> commandLogs.usage(id, tokens) },
-                        onText = { partial ->
-                            // Apply in order on the UI dispatcher; no detached updates after completion.
-                            kotlinx.coroutines.runBlocking(requestContext + Dispatchers.Main.immediate) {
-                                updateAnswer(partial.ifEmpty { "Consultando ${llmConfig.provider}…" })
-                            }
-                        })
-                    commandLogs.event(id, "Resposta final", reply, secrets)
-                    commandLogs.finish(id, "Processado")
-                    reply
-                } catch (e: CancellationException) {
-                    commandLogs.finish(id, "Interrompido")
-                    throw e
-                } catch (e: Exception) {
-                    val detail = if (e is IllegalArgumentException || e is IllegalStateException)
-                        e.message ?: "Não foi possível concluir." else if (e is java.io.IOException)
-                        "Falha de conexão. Consulte o estado antes de repetir uma ação." else "Falha ao processar a resposta."
-                    commandLogs.event(id, "Erro", detail, secrets)
-                    commandLogs.finish(id, "Erro")
-                    throw e
+            var current = text
+            try {
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    question = current
+                    messages.add(ChatMessage("user", current))
+                    messages.add(ChatMessage("assistant", ""))
+                    activity = AgentActivity.Model(1)
+                    updateAnswer("Consultando ${llmConfig.provider}…")
+                    diagnostics = ""
+                    updateAnswer(runChatRequest(current))
+                    current = nextPrompt?.takeIf { it.scheduled }?.text ?: break
+                    nextPrompt = null
                 }
+            } catch (e: CancellationException) {
+                if (stopping && !restarting) updateAnswer("Pedido interrompido. Isso não desfaz ações já iniciadas.")
+                throw e
+            } finally {
+                // After stop/error, keep queued text for manual editing, never auto-submit it.
+                nextPrompt = nextPrompt?.copy(scheduled = false)
+                activity = null
+                stopping = false
             }
-            updateAnswer(result)
+        }
+        return true
+    }
+
+    private suspend fun runChatRequest(text: String): String = withContext(Dispatchers.IO) {
+        val requestContext = currentCoroutineContext()
+        fun onMain(update: () -> Unit) {
+            requestContext.ensureActive()
+            runBlocking(requestContext + Dispatchers.Main.immediate) { update() }
+        }
+        val key = keys.read()
+        val secrets = listOfNotNull(key)
+        val id = commandLogs.begin(text, secrets)
+        commandLogs.event(id, "Modelo", "${llmConfig.provider} · ${llmConfig.model}", secrets)
+        try {
+            val reply = chat.reply(key ?: error("Configure sua chave em Configurações → API."), text,
+                onProgress = { event ->
+                    requestContext.ensureActive()
+                    commandLogs.event(id, "Diagnóstico", event, secrets)
+                    onMain { appendDiagnostic(event) }
+                }, onTrace = { title, detail -> commandLogs.event(id, title, detail, secrets) },
+                onUsage = { tokens -> commandLogs.usage(id, tokens) },
+                onText = { partial -> onMain { updateAnswer(partial.ifEmpty { "Consultando ${llmConfig.provider}…" }) } },
+                onActivity = { status -> onMain { activity = status } },
+                checkActive = { requestContext.ensureActive() })
+            commandLogs.event(id, "Resposta final", reply, secrets)
+            commandLogs.finish(id, "Processado")
+            reply
+        } catch (e: CancellationException) {
+            commandLogs.finish(id, "Interrompido")
+            throw e
+        } catch (e: Exception) {
+            val detail = if (e is IllegalArgumentException || e is IllegalStateException)
+                e.message ?: "Não foi possível concluir." else if (e is java.io.IOException)
+                "Falha de conexão. Consulte o estado antes de repetir uma ação." else "Falha ao processar a resposta."
+            commandLogs.event(id, "Erro", detail, secrets)
+            commandLogs.finish(id, "Erro")
+            throw e
         }
     }
 
@@ -284,8 +336,12 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (integration) integrationStatus = "Spotify: $message" else updateAnswer(message)
             } finally {
-                try { refreshSpotify() } catch (_: Exception) { spotifyConnected = false }
-                busy = false
+                if (integration) {
+                    try { refreshSpotify() }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { spotifyConnected = false }
+                    finally { busy = false }
+                } else busy = false
             }
         }
     }
@@ -306,6 +362,11 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     fun debugReport(): String = "Orbi ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n" +
         "Spotify: ${if (spotifyConnected) "autorizado" else "não autorizado"}\n" +
         "$integrationStatus\n\nPergunta: $question\nResposta: $answer\n\n$diagnostics"
-    override fun onCleared() { client.dispatcher.cancelAll(); super.onCleared() }
+    override fun onCleared() {
+        cancelModelRequest = true
+        chatHttp.dispatcher.cancelAll()
+        client.dispatcher.cancelAll()
+        super.onCleared()
+    }
 }
 

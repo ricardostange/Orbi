@@ -1,5 +1,7 @@
 # Agente e integração com LLMs
 
+Para o fluxo nativo inspirado no Pi, fila de mensagens, interrupção e plano de sessões, consulte [NATIVE_AGENT_LOOP.md](NATIVE_AGENT_LOOP.md).
+
 ## Totais no Log (0.9.1)
 
 Cada comando mostra uma linha discreta com tokens e tempo, também no topo das etapas e
@@ -160,7 +162,7 @@ Testes: `CommandLogsTest` cobre retenção/ordem, reabertura, interrupção, lim
 - O chat exibe todas as mensagens do usuário e respostas do assistente em uma lista rolável, com streaming na última resposta. Continua em memória durante a sessão e rotação; encerrar o processo descarta a conversa. O Log mantém sua retenção própria.
 - Itens concluídos permanecem na posição original, com texto riscado e atenuado, sem rótulo abaixo.
 - Validação estrutural do lote antes de efeitos: IDs não vazios/únicos no pedido e envelopes de função válidos. Argumentos são validados pelo schema anunciado (tipo, enum, obrigatórios, campos adicionais, limites numéricos e arrays), além das validações de domínio.
-- Falhas do modelo após um lote de ferramentas preservam chamadas e resultados no histórico com indicação de interrupção. Não há repetição automática de ações.
+- Falhas após chamadas de ferramentas preservam chamadas e resultados conhecidos no histórico com indicação de interrupção. Se o lote ainda não terminou, registros restantes distinguem chamadas não executadas de um resultado desconhecido. Não há repetição automática de ações.
 - Respostas com finish_reason=length/content_filter são rejeitadas antes de despachar suas ferramentas. Erros de transporte informam resultado desconhecido; erros internos incluem a classe, sem expor stack trace.
 - Diagnóstico informa caracteres de histórico/mensagens/schemas e tokens de entrada/saída quando o provedor retorna usage. Caracteres não são estimativa de tokens.
 - O estado Processado indica término do processamento, não sucesso de uma ação externa. A resposta deve distinguir envio, observação e confirmação, sem inventar causas de erro.

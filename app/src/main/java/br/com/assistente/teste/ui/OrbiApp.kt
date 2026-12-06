@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.AnnotatedString
@@ -33,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import br.com.assistente.teste.ChatModel
 import br.com.assistente.teste.R
 import br.com.assistente.teste.integrations.IntegrationsDialog
+import br.com.assistente.teste.llm.AgentActivity
 import kotlinx.coroutines.launch
 
 enum class AppSection(val title: String) { HOME("Início"), LISTS("Listas"), LOG("Log"), SETTINGS("Configurações") }
@@ -40,7 +42,7 @@ enum class AppSection(val title: String) { HOME("Início"), LISTS("Listas"), LOG
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OrbiApp(model: ChatModel, section: AppSection, navigate: (AppSection) -> Unit,
-    listening: Boolean, voiceError: String?, listen: () -> Unit, sendText: (String) -> Unit, openBrowser: (Uri) -> Unit,
+    listening: Boolean, voiceError: String?, listen: () -> Unit, sendText: (String) -> Boolean, openBrowser: (Uri) -> Unit,
     integrations: Boolean, showIntegrations: (Boolean) -> Unit) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -97,16 +99,41 @@ fun OrbiApp(model: ChatModel, section: AppSection, navigate: (AppSection) -> Uni
                                 item { TextButton(onClick = { clipboard.setText(AnnotatedString(voiceError ?: model.answer)) }) { Text("Copiar resposta") } }
                             }
                         }
+                        model.nextPrompt?.let { next ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(if (next.scheduled) "Próxima mensagem" else "Mensagem não enviada",
+                                        style = MaterialTheme.typography.labelMedium)
+                                    Text(next.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                                TextButton(onClick = {
+                                    model.takeNextPrompt()?.let { draft = it; composing = true }
+                                }) { Text("Editar") }
+                            }
+                        }
+                        val activity = model.activity
+                        if (activity != null) {
+                            val status = if (model.stopping) "Interrompendo…" else when (activity) {
+                                is AgentActivity.Model -> "Consultando o modelo · etapa ${activity.step}"
+                                is AgentActivity.Tool -> "Usando ferramenta: ${activity.name}"
+                            }
+                            Text(status, style = MaterialTheme.typography.labelMedium)
+                        }
                         if (model.busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Row(Modifier.fillMaxWidth().padding(vertical = 20.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = listen, enabled = !model.busy && !listening,
-                                modifier = Modifier.weight(1f).heightIn(min = 56.dp)) {
-                                Text(if (model.busy) "Aguardando resposta…" else if (listening) "Ouvindo…" else "Falar")
+                            if (activity != null) {
+                                OutlinedButton(onClick = model::stopChat, enabled = !model.stopping,
+                                    modifier = Modifier.weight(1f).heightIn(min = 56.dp)) { Text("Interromper") }
+                            } else {
+                                Button(onClick = listen, enabled = !model.busy && !listening,
+                                    modifier = Modifier.weight(1f).heightIn(min = 56.dp)) {
+                                    Text(if (model.busy) "Aguarde…" else if (listening) "Ouvindo…" else "Falar")
+                                }
                             }
-                            IconButton(onClick = { composing = true }, enabled = !model.busy && !listening) {
+                            IconButton(onClick = { composing = true }, enabled = model.canSendText && !listening) {
                                 Icon(painterResource(R.drawable.ic_keyboard), contentDescription = "Escrever mensagem",
-                                    tint = if (model.busy || listening) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                    tint = if (!model.canSendText || listening) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                                         else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
@@ -134,9 +161,8 @@ fun OrbiApp(model: ChatModel, section: AppSection, navigate: (AppSection) -> Uni
             val keyboard = LocalSoftwareKeyboardController.current
             val submit = {
                 val text = draft.trim()
-                if (text.isNotEmpty() && !model.busy && !listening) {
+                if (text.isNotEmpty() && model.canSendText && !listening && sendText(text)) {
                     keyboard?.hide()
-                    sendText(text)
                     draft = ""
                     composing = false
                 }
@@ -147,11 +173,13 @@ fun OrbiApp(model: ChatModel, section: AppSection, navigate: (AppSection) -> Uni
                     OutlinedTextField(value = draft, onValueChange = { draft = it },
                         modifier = Modifier.fillMaxWidth().focusRequester(focus),
                         placeholder = { Text("O que você quer pedir ao Orbi?") },
-                        minLines = 2, maxLines = 5, enabled = !model.busy && !listening,
+                        minLines = 2, maxLines = 5, enabled = !listening,
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { submit() }))
                 },
-                confirmButton = { TextButton(onClick = { submit() }, enabled = draft.isNotBlank() && !model.busy && !listening) { Text("Enviar") } },
+                confirmButton = { TextButton(onClick = { submit() }, enabled = draft.isNotBlank() && model.canSendText && !listening) {
+                    Text(if (model.activity != null) "Enviar depois" else "Enviar")
+                } },
                 dismissButton = { TextButton(onClick = { composing = false }) { Text("Cancelar") } })
             LaunchedEffect(Unit) { focus.requestFocus(); keyboard?.show() }
         }
