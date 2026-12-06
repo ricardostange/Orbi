@@ -2,6 +2,7 @@ package br.com.assistente.teste
 
 import br.com.assistente.teste.llm.*
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import br.com.assistente.teste.integrations.IntegrationRegistry
 import br.com.assistente.teste.integrations.spotify.SpotifyIntegration
 import br.com.assistente.teste.integrations.spotify.SpotifyTransport
@@ -192,6 +193,42 @@ class ChatClientTest {
         assertEquals("tool", messages.getJSONObject(3).getString("role"))
         assertEquals("done", messages.getJSONObject(3).getString("tool_call_id"))
         assertTrue(messages.getJSONObject(4).getString("content").contains("interrompido"))
+        assertEquals(1, executed)
+    }
+
+    @Test fun `activity alternates model and tool before the reply finishes`() {
+        spotifyConnected = true
+        responses.addLast(200 to """{"role":"assistant","tool_calls":[{"id":"ordered","type":"function","function":{"name":"spotify","arguments":"{\"action\":\"pause\"}"}}]}""")
+        answer("Pausado")
+        val activity = mutableListOf<AgentActivity>()
+        val result = client.reply("key", "Pause", onActivity = { activity.add(it) })
+        assertEquals(listOf(AgentActivity.Model(1), AgentActivity.Tool("spotify", "ordered"), AgentActivity.Model(2)), activity)
+        assertEquals("Pausado", result)
+        assertEquals(1, executed)
+    }
+
+    @Test fun `stop between tools records finished call and skips the rest without replay`() {
+        spotifyConnected = true
+        val batch = JSONArray()
+        for (id in listOf("first", "second")) {
+            batch.put(JSONObject().put("id", id).put("type", "function").put("function",
+                JSONObject().put("name", "spotify").put("arguments", """{"action":"pause"}""")))
+        }
+        responses.addLast(200 to JSONObject().put("role", "assistant").put("tool_calls", batch).toString())
+        assertThrows(CancellationException::class.java) {
+            client.reply("key", "Pause", checkActive = { if (executed > 0) throw CancellationException("stop") })
+        }
+        assertEquals(1, requests.size)
+        answer("Vou verificar")
+        client.reply("key", "O que aconteceu?")
+        val messages = requests.last()
+        val first = messages.getJSONObject(3)
+        val skipped = messages.getJSONObject(4)
+        assertEquals("first", first.getString("tool_call_id"))
+        assertTrue(JSONObject(first.getString("content")).getBoolean("ok"))
+        assertEquals("second", skipped.getString("tool_call_id"))
+        assertEquals("not_executed", JSONObject(skipped.getString("content")).getString("outcome"))
+        assertEquals("assistant", messages.getJSONObject(5).getString("role"))
         assertEquals(1, executed)
     }
 

@@ -69,10 +69,10 @@ class MainActivity : ComponentActivity() {
     }
     private fun openBrowser(uri: Uri) { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
     private fun isAssist(intent: Intent) = intent.action == Intent.ACTION_ASSIST || intent.action == "android.intent.action.VOICE_ASSIST"
-    private fun sendText(text: String) {
-        if (model.busy || listening || text.isBlank()) return
+    private fun sendText(text: String): Boolean {
+        if (listening || !model.send(text)) return false
         voiceError = null
-        model.send(text)
+        return true
     }
     private fun assist() {
         if (listening) return
