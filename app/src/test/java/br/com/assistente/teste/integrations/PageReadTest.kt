@@ -166,7 +166,7 @@ class PageReadTest {
         var rounds = 0
         var reads = 0
         val registry = IntegrationRegistry(listOf(
-            WebSearchIntegration(WebSearch(SearchHtmlSource { "<table><tr><td><a class='result-link' href='$url'>Museu</a></td></tr></table>" })),
+            WebSearchIntegration(WebSearch(SearchHtmlSource { _, _, _ -> "<table><tr><td><a class='result-link' href='$url'>Museu</a></td></tr></table>" })),
             PageReadIntegration(PageReader(PageSource { reads++; page() }))
         ))
         val gateway = object : LlmGateway {

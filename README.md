@@ -37,9 +37,10 @@ O campo de texto só aparece ao tocar no teclado. É possível enviar pelo botã
 
 ## Busca web
 
-O Orbi pode pesquisar na internet com `web_search`, sem chave adicional. Retorna até
-cinco títulos, links e trechos via DuckDuckGo Lite. Consulte [WEB_SEARCH.md](docs/WEB_SEARCH.md)
-para arquitetura, limites e testes.
+O Orbi pesquisa na internet com `web_search`, sem chave adicional. Usa DuckDuckGo
+Lite, DuckDuckGo HTML e Bing como alternativas. Aceita região (ex.: `pt-BR`), filtro
+`site:` e de 1 a 20 resultados. Consulte [WEB_SEARCH.md](docs/WEB_SEARCH.md) para
+arquitetura, limites e testes.
 
 `read_page(url)` abre os links encontrados e extrai o texto principal com Readability,
 com continuação para páginas longas. Veja [READ_PAGE.md](docs/READ_PAGE.md).
