@@ -1,40 +1,23 @@
-# Timer local
+# Timer do agente
 
-Na conversa do Orbi, toque em **Falar** ou escreva um comando explícito:
+Fale ou escreva como quiser. Por exemplo:
 
-- `timer um minuto`
-- `timer 50 segundos`
-- `timer 80 segundos`
-- `temporizador de 1 minuto e 30 segundos`
-- `inicie um timer de duas horas`
+1. **Você:** Cria um timer para mim.
+2. **Orbi:** Por quanto tempo?
+3. **Você:** Cinquenta segundos, por favor.
+4. O modelo chama `start_timer` com `seconds: 50` e o Orbi encaminha o pedido ao Relógio.
 
-Durações de 1 segundo a 24 horas são aceitas, com horas, minutos e segundos nessa
-ordem quando combinados. Se a duração de um comando explícito for inválida, o Orbi
-mostra um exemplo sem chamar o modelo. Perguntas e menções comuns continuam no chat.
+Se já disser **“coloca um timer de um minuto e meio”**, o modelo pode converter a duração e chamar a ferramenta no mesmo pedido. Não há atalhos que interceptem frases, gramática local nem duração padrão. Todos os pedidos passam pelo provedor configurado (DeepSeek por padrão) e requerem conexão e chave de API.
 
-O Android recebe `AlarmClock.ACTION_SET_TIMER` com a duração em segundos e o rótulo
-`Orbi`. A permissão do intent é `com.android.alarm.permission.SET_ALARM`; o Orbi
-não agenda um alarme exato próprio, não roda em segundo plano para contar o tempo e
-não pede permissões de notificação para o timer. Veja [intents comuns do Android](https://developer.android.com/guide/components/intents-common?hl=en#CreateTimer).
+Em **Configurações → Ferramentas**, `start_timer` aparece no catálogo e segue a regra de seleção no início de cada conversa. O agente só recebe a ferramenta quando ela está habilitada e a tela do Orbi pode encaminhar a ação. Se o pedido digitado entrar na fila, só será interpretado quando chegar a vez dele. O Log registra a solicitação ao modelo e a chamada estruturada.
 
-O app pede que o Relógio inicie sem tela intermediária, mas o comportamento e o som
-são do relógio instalado. O Orbi sinaliza que encaminhou o pedido, não que verificou
-a contagem ou o som. Se não houver um relógio compatível, mostra um erro. Para
-cancelar o timer já encaminhado, use o Relógio; **Interromper** só afeta o pedido
-ativo no Orbi, não um timer já enviado.
+## O que o Relógio faz
 
-Não precisa de chave da IA, nem de internet se digitado e houver relógio compatível.
-O reconhecimento de voz continua usando o serviço de fala do aparelho, que pode
-exigir rede. O timer fica apenas no chat visível, sem alimentar o contexto do modelo
-nem o Log do agente. Se outro pedido estiver rodando, um comando digitado aguarda
-na fila normal; não interrompe o pedido atual. O Orbi precisa estar aberto no momento
-de encaminhar a ação.
+O Android recebe `AlarmClock.ACTION_SET_TIMER` com a duração inteira de 1 a 86.400 segundos e o rótulo `Orbi`. A permissão do intent é `com.android.alarm.permission.SET_ALARM`; o Orbi não conta em segundo plano nem agenda um alarme exato próprio. Veja [intents comuns do Android](https://developer.android.com/guide/components/intents-common?hl=en#CreateTimer).
+
+O Orbi pede que o Relógio inicie sem tela intermediária, mas o comportamento e o som são do relógio instalado. O retorno `sent_to_clock` significa encaminhamento, não verificação da contagem ou do som. Sem um Relógio compatível, a ferramenta retorna erro. Para cancelar um timer já encaminhado, use o próprio Relógio: **Interromper** só afeta o pedido ativo no Orbi.
 
 ## Verificação
 
-- `TimerCommandTest` cobre exemplos, durações combinadas, limites e textos que não são comandos.
-- No aparelho, testar os três exemplos de 50, 60 e 80 segundos, por voz e texto. Conferir
-  que o Relógio iniciou a contagem e emitiu aviso com tela apagada, inclusive no Xiaomi.
-- Repetir em modo avião sem chave de IA (via teclado); verificar erro com relógio não
-  disponível e comando inválido. Enfileirar um timer durante uma consulta e confirmar
-  que só é encaminhado depois que a consulta termina normalmente.
+- `TimerIntegrationTest` cobre catálogo, seleção, argumentos, o resultado de encaminhamento e uma conversa simulada em duas mensagens. O teste não avalia como um provedor real interpreta cada frase.
+- No Xiaomi, testar pelo teclado e pela voz, com a chave configurada. Pedir “cria um timer para mim”, responder “50 segundos” e conferir `start_timer` no Log. Verificar se o Relógio toca com tela apagada e se há erro claro sem aplicativo compatível.
