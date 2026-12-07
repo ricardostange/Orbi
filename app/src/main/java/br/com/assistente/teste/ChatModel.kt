@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import br.com.assistente.teste.llm.*
+import br.com.assistente.teste.timer.TimerCommand
 import br.com.assistente.teste.lists.ListsRepository
 import br.com.assistente.teste.lists.ListsIntegration
 import br.com.assistente.teste.integrations.android.AndroidSpotifyIntegration
@@ -70,6 +71,8 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
     private val spotify = SpotifyIntegration({ spotifyAuth.connected }, SpotifyClient(spotifyHttp, spotifyAuth) { event -> viewModelScope.launch { appendDiagnostic(event) } })
     @Volatile private var spotifyLauncher: (() -> Unit)? = null
     fun attachSpotifyLauncher(launcher: (() -> Unit)?) { spotifyLauncher = launcher }
+    private var timerLauncher: ((Int) -> Unit)? = null
+    fun attachTimerLauncher(launcher: ((Int) -> Unit)?) { timerLauncher = launcher }
     private val android = AndroidSpotifyIntegration({ spotifyLauncher != null }) {
         runBlocking(Dispatchers.Main.immediate) {
             val launch = spotifyLauncher ?: error("Volte ao Orbi para abrir o Spotify.")
@@ -196,7 +199,6 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
         }
         if (messages.isEmpty()) conversationTools = selectedTools?.toSet()
         cancelModelRequest = false
-        activity = AgentActivity.Model(1)
         task {
             var current = text
             try {
@@ -205,10 +207,22 @@ class ChatModel(app: Application) : AndroidViewModel(app) {
                     question = current
                     messages.add(ChatMessage("user", current))
                     messages.add(ChatMessage("assistant", ""))
-                    activity = AgentActivity.Model(1)
-                    updateAnswer("Consultando ${llmConfig.provider}…")
                     diagnostics = ""
-                    updateAnswer(runChatRequest(current))
+                    when (val timer = TimerCommand.parse(current)) {
+                        TimerCommand.Result.NotTimer -> {
+                            activity = AgentActivity.Model(1)
+                            updateAnswer("Consultando ${llmConfig.provider}…")
+                            updateAnswer(runChatRequest(current))
+                        }
+                        TimerCommand.Result.InvalidDuration -> {
+                            updateAnswer("Informe uma duração de 1 segundo a 24 horas. Exemplo: timer de 1 minuto e 30 segundos.")
+                        }
+                        is TimerCommand.Result.Start -> {
+                            val launch = timerLauncher ?: error("Volte ao Orbi para iniciar o timer. Nenhum timer foi enviado.")
+                            launch(timer.seconds)
+                            updateAnswer("Timer de ${TimerCommand.format(timer.seconds)} enviado ao Relógio. Ele cuida do aviso.")
+                        }
+                    }
                     current = nextPrompt?.takeIf { it.scheduled }?.text ?: break
                     nextPrompt = null
                 }
