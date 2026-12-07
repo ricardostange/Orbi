@@ -28,10 +28,9 @@ Prompts editáveis, parâmetros de conexão e testes manuais isolados estão doc
 ## Timer
 
 Fale ou digite **“timer um minuto”**, **“timer 50 segundos”** ou **“timer de 1 minuto e 30 segundos”**.
-O Orbi envia o comando ao Relógio do Android, que faz a contagem e o aviso.
-O timer não usa a chave da IA. O comando digitado funciona sem internet se houver um
-relógio compatível; o reconhecimento por voz depende do serviço de fala do aparelho.
-Veja [docs/TIMER.md](docs/TIMER.md).
+O modelo interpreta a mensagem e pode perguntar a duração se ela não foi informada.
+A ferramenta `start_timer` envia o pedido ao Relógio do Android, que faz a contagem e o aviso.
+O comando usa internet e a chave da IA, como as outras mensagens. Veja [docs/TIMER.md](docs/TIMER.md).
 
 ## Listas (0.6)
 
@@ -41,7 +40,7 @@ Abra **Menu → Listas** para criar suas listas e adicionar, marcar ou remover i
 
 Menu → **Log** exibe os últimos 50 pedidos, salvos no aparelho. Abra um comando para acompanhar as mensagens enviadas/recebidas pela IA, ferramentas, argumentos, resultados e erros. Cada registro pode ser selecionado ou copiado. Chaves e tokens são ocultados; revise os dados pessoais antes de compartilhar.
 
-O campo de texto só aparece ao tocar no teclado. É possível enviar pelo botão Enviar ou pela ação do teclado; rascunhos são preservados ao cancelar e durante rotação. Voz e texto usam o mesmo fluxo. Comandos locais de timer não vão ao modelo nem entram no Log do agente.
+O campo de texto só aparece ao tocar no teclado. É possível enviar pelo botão Enviar ou pela ação do teclado; rascunhos são preservados ao cancelar e durante rotação. Voz e texto usam o mesmo agente e Log, inclusive para comandos de timer.
 
 ## Busca web
 
