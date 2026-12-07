@@ -1,7 +1,9 @@
 package br.com.assistente.teste
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.os.Bundle
+import android.provider.AlarmClock
 import android.speech.RecognizerIntent
 import android.net.Uri
 import androidx.activity.ComponentActivity
@@ -22,7 +24,7 @@ class MainActivity : ComponentActivity() {
     private val speech = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         listening = false
         if (result.resultCode == RESULT_OK) {
-            result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(model::send)
+            result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let(::sendText)
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -38,6 +40,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onStart() {
         super.onStart()
+        model.attachTimerLauncher(::startTimer)
         model.attachSpotifyLauncher {
             val launch = packageManager.getLaunchIntentForPackage("com.spotify.music")
                 ?: error("Spotify não instalado. Instale o aplicativo para abri-lo pelo Orbi.")
@@ -46,6 +49,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     override fun onStop() {
+        model.attachTimerLauncher(null)
         model.attachSpotifyLauncher(null)
         super.onStop()
     }
@@ -67,6 +71,19 @@ class MainActivity : ComponentActivity() {
         section = AppSection.SETTINGS
         integrations = true
     }
+    private fun startTimer(seconds: Int) {
+        try {
+            startActivity(Intent(AlarmClock.ACTION_SET_TIMER)
+                .putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+                .putExtra(AlarmClock.EXTRA_MESSAGE, "Orbi")
+                .putExtra(AlarmClock.EXTRA_SKIP_UI, true))
+        } catch (_: ActivityNotFoundException) {
+            error("Não encontrei um aplicativo Relógio compatível com temporizadores neste aparelho.")
+        } catch (_: SecurityException) {
+            error("O Android não autorizou o Orbi a abrir o temporizador do Relógio.")
+        }
+    }
+
     private fun openBrowser(uri: Uri) { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
     private fun isAssist(intent: Intent) = intent.action == Intent.ACTION_ASSIST || intent.action == "android.intent.action.VOICE_ASSIST"
     private fun sendText(text: String): Boolean {
