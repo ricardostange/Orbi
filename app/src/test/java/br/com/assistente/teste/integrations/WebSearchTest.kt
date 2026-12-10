@@ -16,7 +16,9 @@ import java.net.SocketTimeoutException
 
 class WebSearchTest {
     private val fixture get() = javaClass.getResource("/web/duckduckgo-lite.html")!!.readText()
-    private val parser = DuckDuckGoParser()
+    private val parser = object {
+        fun parse(html: String) = WebSearch(SearchHtmlSource { _, _, _ -> html }).search("Kotlin", provider = "duckduckgo").results
+    }
     private fun row(url: String, title: String, snippet: String? = null) =
         "<tr><td><a class='result-link' href='$url'>$title</a></td></tr>" +
             (snippet?.let { "<tr><td class='result-snippet'>$it</td></tr>" } ?: "")
@@ -24,7 +26,7 @@ class WebSearchTest {
         assertEquals(code, assertThrows(WebSearchException::class.java, block).code)
     }
     private fun http(status: Int = 200, type: String = "text/html; charset=utf-8", body: String = fixture,
-        inspect: (Request) -> Unit = {}) = DuckDuckGoClient(OkHttpClient.Builder().addInterceptor { chain ->
+        inspect: (Request) -> Unit = {}) = SearchHttpClient(OkHttpClient.Builder().addInterceptor { chain ->
         inspect(chain.request())
         Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(status).message("test")
             .body(body.toResponseBody(type.toMediaType())).build()
@@ -88,38 +90,44 @@ class WebSearchTest {
             assertEquals("text/html", request.header("Accept"))
             assertNull(request.header("Authorization"))
             assertNull(request.header("Cookie"))
-        }.fetch(query)
+        }.fetch(SearchEngine.LITE, query, null)
         assertEquals(5, parser.parse(html).size)
     }
 
     @Test fun `status MIME and body size are checked before parsing`() {
-        for (status in listOf(202, 403, 429)) error("blocked") { http(status).fetch("test") }
-        for (status in listOf(302, 500)) error("http_error") { http(status).fetch("test") }
-        error("invalid_response") { http(type = "application/json", body = "{}").fetch("test") }
-        error("response_too_large") { http(body = "x".repeat(512_001)).fetch("test") }
+        for (status in listOf(202, 403, 429)) error("blocked") { http(status).fetch(SearchEngine.LITE, "test", null) }
+        for (status in listOf(302, 500)) error("http_error") { http(status).fetch(SearchEngine.LITE, "test", null) }
+        error("invalid_response") { http(type = "application/json", body = "{}").fetch(SearchEngine.LITE, "test", null) }
+        error("response_too_large") { http(body = "x".repeat(2_000_001)).fetch(SearchEngine.BING, "test", null) }
     }
 
     @Test fun `transport failures have compact specific errors`() {
         for ((exception, code) in listOf(SocketTimeoutException() to "timeout", IOException("private details") to "network")) {
-            val client = DuckDuckGoClient(OkHttpClient.Builder().addInterceptor { throw exception }.build())
-            error(code) { client.fetch("test") }
+            val client = SearchHttpClient(OkHttpClient.Builder().addInterceptor { throw exception }.build())
+            error(code) { client.fetch(SearchEngine.LITE, "test", null) }
         }
     }
 
     @Test fun `validates and normalizes query before any HTTP call`() {
         val queries = mutableListOf<String>()
-        val search = WebSearch(SearchHtmlSource { queries.add(it); fixture })
+        val search = WebSearch(SearchHtmlSource { _, query, _ -> queries.add(query); fixture })
         error("invalid_query") { search.search("   ") }
-        error("invalid_query") { search.search("x".repeat(301)) }
+        error("invalid_query") { search.search("x".repeat(501)) }
+        error("invalid_query") { search.search("texto site:https://example.com") }
+        error("invalid_query") { search.search("site:example.com") }
+        error("invalid_count") { search.search("test", count = 21) }
+        error("invalid_locale") { search.search("test", locale = "pt-br") }
+        error("invalid_provider") { search.search("test", provider = "other") }
         assertTrue(queries.isEmpty())
         search.search("  Brasília\n  museu  ")
         assertEquals(listOf("Brasília museu"), queries)
     }
 
     @Test fun `registry exposes concise schema and rejects malformed arguments`() {
-        val registry = IntegrationRegistry(listOf(WebSearchIntegration(WebSearch(SearchHtmlSource { fixture }))))
-        assertTrue(registry.tools().toString().length < 500)
-        for (args in listOf("{}", "{\"query\":null}", "{\"query\":3}", "{\"query\":\"x\",\"url\":\"x\"}")) {
+        val registry = IntegrationRegistry(listOf(WebSearchIntegration(WebSearch(SearchHtmlSource { _, _, _ -> fixture }))))
+        assertTrue(registry.tools().toString().length < 900)
+        for (args in listOf("{}", "{\"query\":null}", "{\"query\":3}", "{\"query\":\"x\",\"url\":\"x\"}",
+            "{\"query\":\"x\",\"count\":21}", "{\"query\":\"x\",\"count\":2.5}", "{\"query\":\"x\",\"provider\":\"other\"}")) {
             assertThrows(ToolArgumentException::class.java) { registry.execute("web_search", JSONObject(args)) }
         }
         val result = JSONObject(registry.execute("web_search", JSONObject().put("query", "Kotlin")))
@@ -130,7 +138,7 @@ class WebSearchTest {
     }
 
     @Test fun `web tool errors do not leak HTML or get mistaken for empty results`() {
-        val integration = WebSearchIntegration(WebSearch(SearchHtmlSource { "<form id='challenge-form'>secret html</form>" }))
+        val integration = WebSearchIntegration(WebSearch(SearchHtmlSource { _, _, _ -> "<form id='challenge-form'>secret html</form>" }))
         val result = JSONObject(integration.execute("web_search", JSONObject().put("query", "test")))
         assertEquals("blocked", result.getString("error_type"))
         assertFalse(result.has("results"))
@@ -140,7 +148,7 @@ class WebSearchTest {
     @Test fun `agent dispatches search and receives compact result in the tool message and log`() {
         var rounds = 0
         var searches = 0
-        val registry = IntegrationRegistry(listOf(WebSearchIntegration(WebSearch(SearchHtmlSource { searches++; fixture }))))
+        val registry = IntegrationRegistry(listOf(WebSearchIntegration(WebSearch(SearchHtmlSource { _, _, _ -> searches++; fixture }))))
         val gateway = object : LlmGateway {
             override fun complete(key: String, messages: JSONArray, tools: JSONArray, onProgress: (String) -> Unit): JSONObject {
                 rounds++
@@ -161,12 +169,12 @@ class WebSearchTest {
     }
 
     /** Opt-in: real network must not make normal CI flaky. */
-    @Test fun `live DuckDuckGo returns HTML that the production parser accepts`() {
+    @Test fun `live search uses the same fallback as the app`() {
         assumeTrue(System.getenv("ORBI_WEB_LIVE_TEST") == "1")
         val query = System.getenv("ORBI_WEB_QUERY") ?: "Kotlin Android"
-        val results = WebSearch().search(query)
-        assertTrue(results.isNotEmpty())
-        assertTrue(results.all { it.url.startsWith("https://") || it.url.startsWith("http://") })
-        println("Live search: ${results.size} results; first=${results.first().url}")
+        val report = WebSearch().search(query, locale = "pt-BR", provider = System.getenv("ORBI_WEB_PROVIDER"))
+        assertTrue(report.warning, report.results.isNotEmpty())
+        assertTrue(report.results.all { it.url.startsWith("https://") || it.url.startsWith("http://") })
+        println("Live search (${report.provider}): ${report.results.size} results; first=${report.results.first().url}")
     }
 }

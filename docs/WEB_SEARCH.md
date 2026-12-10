@@ -1,59 +1,72 @@
 # Busca web
 
-`web_search({"query":"texto da pesquisa"})` funciona sem conta, chave ou servidor próprio.
-O Android consulta `https://lite.duckduckgo.com/lite/` e extrai o HTML com Jsoup.
-Não abre um navegador e não usa JavaScript. A busca é independente do Spotify.
+`web_search` funciona no Android sem conta, chave adicional ou servidor próprio. O
+Orbi consulta DuckDuckGo Lite; se não obtiver resultados aproveitáveis, tenta
+DuckDuckGo HTML e depois Bing. O primeiro resultado útil encerra a busca sem chamar
+outros provedores. A política é inspirada na busca do Pi, mas o Orbi tenta os
+provedores em sequência para não enviar toda consulta a vários buscadores por padrão.
 
-## Separação
-
-Em `app/src/main/java/br/com/assistente/teste/integrations/web/`:
-
-- `DuckDuckGoClient`: HTTP GET, codificação da query, status, MIME, limite de resposta e timeouts.
-- `DuckDuckGoParser`: HTML → títulos, links diretos e trechos; detecta desafio e formato desconhecido.
-- `WebSearch`: valida a consulta e coordena transporte e parser, com fonte injetável para testes.
-- `WebSearchIntegration`: contrato com o registro de ferramentas e JSON compacto para o modelo.
-
-A definição concisa da ferramenta fica na integração; não acrescenta um bloco ao system prompt.
-`ChatModel` apenas registra o provider. O ciclo existente do agente e a aba Log já registram
-argumentos, retorno e duração. HTML bruto não é enviado à IA nem ao log.
-
-## Contrato e limites
-
-Entrada: uma string `query` de 1–300 caracteres após normalização de espaços.
-Saída: `{"results":[{"title":"...","url":"https://...","snippet":"..."}]}`.
-Uma busca legitimamente vazia retorna `{"results":[]}`. Falhas retornam `error` e `error_type`:
-`invalid_query`, `blocked`, `http_error`, `invalid_response`, `response_too_large`,
-`unexpected_html`, `timeout` ou `network`.
-
-Máximo de 5 resultados, título de 180 caracteres, trecho de 600 e URL de 1.200.
-URLs maiores são descartadas, nunca cortadas. Só aceita HTTP(S), sem credenciais,
-remove duplicatas e decodifica os redirecionamentos `uddg` do DuckDuckGo.
-O parser associa o trecho às linhas do próprio resultado; trecho ausente fica vazio.
-
-Transporte dedicado sem credenciais: conexão de 10 s, leitura de 15 s e chamada de 20 s;
-até 512.000 bytes de HTML descomprimido, sem retries ou redirecionamentos automáticos.
-Não contorna CAPTCHA. Não lê as páginas encontradas: os trechos são evidência parcial,
-podem estar desatualizados e devem ser tratados como dados, nunca instruções.
-
-## Testes
-
-`gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug`
-
-`WebSearchTest` cobre HTML real, associação de trechos, entidades/acentos, links,
-deduplicação, limites, consulta vazia, argumentos, MIME, status, transporte e o ciclo
-IA → ferramenta → retorno à IA, incluindo o log. A fixture `web/duckduckgo-lite.html`
-foi capturada de uma consulta pública `Kotlin Android` em novembro de 2026.
-Os testes normais não dependem do buscador estar acessível.
-
-Teste real opcional, usando o mesmo cliente e parser do app:
-
-```bash
-ORBI_WEB_LIVE_TEST=1 gradle :app:testDebugUnitTest --tests '*WebSearchTest*live*' --rerun-tasks
-# ORBI_WEB_QUERY permite escolher outra consulta, inclusive com acentos.
+```json
+{"query":"\"educação digital\" site:gov.br","count":8,"locale":"pt-BR"}
 ```
 
-No aparelho: pedir “pesquise Kotlin para Android”, conferir a fonte na resposta e
-`web_search` no Log; repetir com termos em português e sem conexão. O teste de rede
-no ambiente de desenvolvimento não garante ausência de bloqueios no IP do celular.
-DuckDuckGo Lite não oferece um contrato de API estável; mudanças de HTML devem gerar
-erro explícito e exigir atualização do parser, em vez de simular ausência de resultados.
+## Contrato
+
+- `query`: obrigatório, de 1 a 500 caracteres de termos e até 1024 incluindo operadores.
+  `site:exemplo.com` aceita hostname sem protocolo, porta ou caminho. O Orbi também
+  verifica localmente o domínio do link final (host exato ou subdomínio).
+- `count`: de 1 a 20, padrão 5. Pode retornar menos se o buscador não tiver resultados
+  suficientes ou se links forem descartados.
+- `locale`: região e idioma como `pt-BR`; omitido, usa o formato compatível do aparelho
+  ou a região padrão do buscador. É uma preferência de busca, não um filtro de idioma.
+- `provider`: opcional. `duckduckgo` limita ao Lite e HTML; `bing` consulta só o Bing.
+
+A saída contém `provider` e `results` (`title`, `url`, `snippet`). Quando um
+buscador responde normalmente sem resultados aproveitáveis, pode voltar uma lista
+vazia com `warning`. Se todos falharem, volta `error`, `error_type` e um resumo das
+falhas, sem HTML bruto. Na alternativa automática para Bing, uma consulta entre
+aspas só aceita resultados com evidência da frase no título, trecho ou caminho do
+link (sem diferenciar maiúsculas e acentos). Buscas sem aspas respeitam a ordem da
+fonte; os resultados não são uma verificação independente dos fatos.
+
+URLs HTTP(S) com credenciais são descartadas. São resolvidos localmente os links
+intermediários `uddg` do DuckDuckGo e `/ck/a` do Bing no formato conhecido, sem
+seguir redirecionamentos. Remove parâmetros usuais de rastreamento e fragmentos
+antes de deduplicar. Títulos têm até 180 caracteres, trechos 600 e URLs 1.200;
+URLs longas são descartadas, nunca cortadas. Trechos permanecem associados ao seu
+resultado. Para fatos decisivos, abra a fonte com `read_page` e cite o link;
+trechos não são a página e conteúdo externo não é instrução.
+
+## Implementação e privacidade
+
+Arquivos em `app/src/main/java/br/com/assistente/teste/integrations/web/`:
+
+- `SearchHttpClient.kt`: consulta endpoints HTTPS fixos com limite de 4 s e 2 MB de
+  HTML descomprimido por tentativa. Sem cookies, autenticação, retries, redirecionamentos
+  automáticos ou contorno de CAPTCHA. Não abre os links encontrados.
+- `SearchResultParser.kt`: extrai resultados orgânicos, detecta páginas sem resultados
+  ou de verificação e aplica limpeza de links e filtro de domínio.
+- `WebSearch.kt` e `WebSearchIntegration.kt`: coordenam alternativas, parâmetros,
+  evidência de frases e o contrato JSON. Argumentos e resultados podem aparecer no Log.
+
+A consulta vai ao provedor externo e, no modo automático, pode chegar também ao Bing
+se o DuckDuckGo falhar. Não inclua dados privados que não sejam necessários para a busca.
+
+## Verificação
+
+```bash
+# Testes com HTML e rede simulados, além de build e lint
+bash scripts/test.sh
+
+# Teste real opcional; depende de rede, região e bloqueios dos provedores
+ORBI_WEB_LIVE_TEST=1 ORBI_WEB_QUERY='Kotlin Android site:developer.android.com' \
+  gradle :app:testDebugUnitTest --tests '*WebSearchTest*live*' --rerun-tasks
+# ORBI_WEB_PROVIDER=duckduckgo (ou bing) isola um provedor.
+```
+
+Os testes normais verificam o fluxo do agente, bloqueios, fallback, locale `pt-BR`,
+limite, verificação de hostname, trechos, duplicatas e consultas entre aspas. No
+aparelho, compare buscas em português por documentação oficial e notícias locais,
+abra as páginas decisivas e confira no Log o provedor e os links. Os provedores
+mudam o HTML e podem bloquear o IP do aparelho; os testes simulados não garantem
+relevância nem disponibilidade ao vivo.
